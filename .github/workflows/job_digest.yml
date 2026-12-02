@@ -1,12 +1,9 @@
-name:   
+name: Job Alert Agent
 
 on:
   schedule:
     - cron: "0 */4 * * *"
   workflow_dispatch:
-
-permissions:
-  contents: write
 
 jobs:
   run-agent:
@@ -14,8 +11,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -25,6 +20,14 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Restore seen_jobs.json cache
+        uses: actions/cache@v4
+        with:
+          path: seen_jobs.json
+          key: seen-jobs-${{ github.run_id }}
+          restore-keys: |
+            seen-jobs-
+
       - name: Run job agent
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -33,19 +36,3 @@ jobs:
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           TO_EMAIL: ${{ secrets.TO_EMAIL }}
         run: python job_agent.py
-
-      - name: Commit updated seen_jobs.json
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin main
-          git checkout -B main origin/main
-          git add seen_jobs.json
-          if ! git diff --staged --quiet; then
-            git commit -m "Update seen jobs [skip ci]"
-            git push origin main || {
-              git fetch origin main
-              git rebase origin/main
-              git push origin main
-            }
-          fi
