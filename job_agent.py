@@ -28,6 +28,7 @@ TARGET_ROLES = [
     "Client Stakeholder Manager",
     "Program Manager",
     "Engagement Manager",
+    "Scrum Master",
 ]
 
 
@@ -46,8 +47,14 @@ class DigestResult(BaseModel):
 def load_seen_jobs() -> set[str]:
     if not SEEN_FILE.exists():
         return set()
-    data = json.loads(SEEN_FILE.read_text(encoding="utf-8"))
-    return set(data) if isinstance(data, list) else set()
+    raw = SEEN_FILE.read_text(encoding="utf-8").strip()
+    if not raw:
+        return set()
+    try:
+        data = json.loads(raw)
+        return set(data) if isinstance(data, list) else set()
+    except json.JSONDecodeError:
+        return set()
 
 
 def save_seen_jobs(seen: set[str]) -> None:
@@ -79,6 +86,7 @@ def fetch_candidate_jobs() -> list[dict]:
             "engine": "google_jobs",
             "q": query,
             "location": location,
+            "chips": "date_posted:today",
             "api_key": api_key,
         }
         try:
@@ -90,8 +98,11 @@ def fetch_candidate_jobs() -> list[dict]:
             continue
 
         for item in payload.get("jobs_results", []):
-            job_id = item.get("job_id") or f"{item.get('title','')}|{item.get('company_name','')}"
             url = extract_apply_link(item)
+            if not url:
+                continue
+
+            job_id = item.get("job_id") or f"{item.get('title','')}|{item.get('company_name','')}"
             jobs_by_id[job_id] = {
                 "id": job_id,
                 "title": item.get("title", ""),
@@ -114,12 +125,14 @@ def filter_with_gemini(jobs: list[dict]) -> list[MatchedJob]:
 You are screening job postings for a senior IT delivery and project leadership professional
 (20+ years in IT, 10+ years managing delivery, technical projects, client stakeholders, and cross-functional teams).
 
+Preferred locations: Ahmedabad, Gandhinagar, Bengaluru, Hyderabad, or Remote (India / Global).
+
 Target roles:
 {TARGET_ROLES}
 
 Select roles that fit senior delivery, technical project/program management, client delivery/stakeholder
-management, or AI automation management. Exclude purely junior/entry roles, unrelated non-tech roles,
-or postings with missing/empty URLs.
+management, or AI automation management in the preferred locations or remote. Exclude purely junior/entry
+roles, unrelated non-tech roles, or postings with missing/empty URLs.
 
 Candidate jobs (JSON):
 {json.dumps(jobs[:30], ensure_ascii=False)}
