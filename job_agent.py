@@ -1,3 +1,4 @@
+import hashlib
 import imaplib
 import json
 import os
@@ -13,6 +14,7 @@ import requests
 from pydantic import BaseModel
 
 SEEN_FILE = Path("seen_jobs.json")
+MAX_MATCHES = 10
 
 SEARCH_QUERIES = [
     "IT Project Manager",
@@ -36,13 +38,26 @@ TARGET_ROLES = [
     "Scrum Master",
 ]
 
-# UPDATE THIS WITH YOUR REAL RESUME DETAILS
+GUJARAT_LOCATIONS = [
+    "Ahmedabad, Gujarat, India",
+    "Gandhinagar, Gujarat, India",
+    "Vadodara, Gujarat, India",
+]
+
+GUJARAT_CITIES = ("ahmedabad", "gandhinagar", "vadodara", "gujarat", "gift city")
+REMOTE_MARKERS = ("remote", "work from home", "wfh", "anywhere", "distributed")
+BLOCKED_ONSITE_CITIES = (
+    "bengaluru", "bangalore", "hyderabad", "pune", "mumbai", "chennai",
+    "delhi", "ncr", "gurugram", "gurgaon", "noida", "kolkata", "kochi",
+    "jaipur", "indore", "coimbatore",
+)
+
 BASE_RESUME = """
-Jignesh Shrimali
-Senior IT Delivery & Project Leadership Professional
-Experience: 20+ years in IT | 10+ years managing end-to-end delivery, technical projects, client stakeholders, and cross-functional Agile teams.
-Core Skills: Project & Program Management, Agile/Scrum Delivery, Stakeholder Management, AI Automation Workflows, Risk & Release Management, P&L & Client Governance.
-Preferred Locations: Ahmedabad, Gandhinagar, Bengaluru, Hyderabad, Remote.
+Jigneshkumar Shrimali (Gandhinagar, Gujarat, India)
+Independent Technical & AI Delivery Consultant | Former Delivery Manager (DXFactor Solutions)
+Experience: 20+ years in IT across delivery management, project/program leadership, Agile/Scrum/Hybrid, UI/UX, and Comprehensive Risk Management.
+AI & Automation: Built 25+ AI, data, and workflow prototypes using Python, REST APIs, MCP, n8n, Gemini, Claude, and ChatGPT.
+Location Preference: Strictly Ahmedabad, Gandhinagar, Vadodara (Gujarat) OR Remote (India / Global). No in-office roles outside Gujarat.
 """
 
 
@@ -76,8 +91,28 @@ def load_seen_jobs() -> set[str]:
 
 
 def save_seen_jobs(seen: set[str]) -> None:
-    trimmed = sorted(seen)[-1500:]
+    trimmed = sorted(seen)[-2000:]
     SEEN_FILE.write_text(json.dumps(trimmed, indent=2), encoding="utf-8")
+
+
+def make_job_id(prefix: str, value: str) -> str:
+    digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
+    return f"{prefix}_{digest}"
+
+
+def is_allowed_location(title: str, location: str, description: str) -> bool:
+    loc = (location or "").lower()
+    text = f"{title} {location} {description}".lower()
+
+    has_gujarat = any(k in loc or k in text for k in GUJARAT_CITIES)
+    has_remote = any(k in loc or k in text for k in REMOTE_MARKERS)
+    has_blocked_city = any(k in loc for k in BLOCKED_ONSITE_CITIES)
+
+    if has_gujarat and not has_blocked_city:
+        return True
+    if has_remote and not has_blocked_city:
+        return True
+    return False
 
 
 # ---------------------------------------------------------
@@ -88,12 +123,21 @@ def fetch_linkedin_jobs() -> list[dict]:
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     }
-    # f_TPR=r86400 strictly filters LinkedIn for the last 24 hours (86400 seconds)
-    for query in SEARCH_QUERIES[:5]:
+    search_targets = [
+        ("Project Manager", "Ahmedabad, Gujarat, India"),
+        ("Delivery Manager", "Ahmedabad, Gujarat, India"),
+        ("Project Manager", "Gandhinagar, Gujarat, India"),
+        ("Project Manager", "Vadodara, Gujarat, India"),
+        ("Delivery Manager Remote", "India"),
+        ("Project Manager Remote", "India"),
+        ("Scrum Master Remote", "India"),
+        ("Program Manager Remote", "India"),
+    ]
+    for query, loc in search_targets:
         url = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
         params = {
             "keywords": query,
-            "location": "India",
+            "location": loc,
             "f_TPR": "r86400",
             "start": 0,
         }
@@ -111,24 +155,26 @@ def fetch_linkedin_jobs() -> list[dict]:
                     continue
 
                 job_url = link_el["href"].split("?")[0]
-                job_id = f"li_{job_url.split('-')[-1]}"
+                title = title_el.get_text(strip=True)
+                company = comp_el.get_text(strip=True) if comp_el else "Unknown"
+                location = loc_el.get_text(strip=True) if loc_el else loc
                 jobs.append({
-                    "id": job_id,
-                    "title": title_el.get_text(strip=True),
-                    "company": comp_el.get_text(strip=True) if comp_el else "Unknown",
-                    "location": loc_el.get_text(strip=True) if loc_el else "India",
+                    "id": make_job_id("li", job_url),
+                    "title": title,
+                    "company": company,
+                    "location": location,
                     "source": "LinkedIn",
                     "url": job_url,
-                    "description": f"{title_el.get_text(strip=True)} at {comp_el.get_text(strip=True) if comp_el else ''} ({loc_el.get_text(strip=True) if loc_el else 'India'})",
+                    "description": f"{title} at {company} ({location})",
                 })
-            time.sleep(1.5)
+            time.sleep(1.2)
         except Exception as exc:
-            print(f"LinkedIn fetch warning for '{query}': {exc}")
+            print(f"LinkedIn fetch warning for '{query}' ({loc}): {exc}")
     return jobs
 
 
 # ---------------------------------------------------------
-# SOURCE 2: Adzuna India API (Aggregates Naukri/Shine/etc.)
+# SOURCE 2: Adzuna India API (Gujarat + Remote focus)
 # ---------------------------------------------------------
 def fetch_adzuna_jobs() -> list[dict]:
     app_id = os.environ.get("ADZUNA_APP_ID", "").strip()
@@ -138,31 +184,39 @@ def fetch_adzuna_jobs() -> list[dict]:
         return []
 
     jobs = []
-    for query in ["Project Manager", "Delivery Manager", "Scrum Master", "Program Manager"]:
+    targets = [
+        ("Project Manager", "Ahmedabad"),
+        ("Delivery Manager", "Ahmedabad"),
+        ("Project Manager", "Vadodara"),
+        ("Delivery Manager", "Gujarat"),
+        ("Project Manager remote", "India"),
+    ]
+    for query, where in targets:
         url = "https://api.adzuna.com/v1/api/jobs/in/search/1"
         params = {
             "app_id": app_id,
             "app_key": app_key,
             "what": query,
-            "max_days_old": 1,
+            "where": where,
+            "max_days_old": 2,
             "results_per_page": 25,
         }
         try:
             resp = requests.get(url, params=params, timeout=20)
             resp.raise_for_status()
             for item in resp.json().get("results", []):
-                job_id = f"adz_{item.get('id')}"
+                raw_id = str(item.get("id", item.get("redirect_url", "")))
                 jobs.append({
-                    "id": job_id,
+                    "id": make_job_id("adz", raw_id),
                     "title": item.get("title", ""),
                     "company": (item.get("company") or {}).get("display_name", "Unknown"),
-                    "location": (item.get("location") or {}).get("display_name", "India"),
+                    "location": (item.get("location") or {}).get("display_name", where),
                     "source": "Adzuna India",
                     "url": item.get("redirect_url", ""),
                     "description": (item.get("description") or "")[:1500],
                 })
         except Exception as exc:
-            print(f"Adzuna fetch warning for '{query}': {exc}")
+            print(f"Adzuna fetch warning for '{query}' ({where}): {exc}")
     return jobs
 
 
@@ -171,9 +225,9 @@ def fetch_adzuna_jobs() -> list[dict]:
 # ---------------------------------------------------------
 def fetch_remote_jobs() -> list[dict]:
     jobs = []
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=36)
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=48)
     try:
-        resp = requests.get("https://himalayas.app/jobs/api?limit=50", timeout=20)
+        resp = requests.get("https://himalayas.app/jobs/api?limit=100", timeout=20)
         resp.raise_for_status()
         for item in resp.json().get("jobs", []):
             pub_ts = item.get("pubDate")
@@ -182,16 +236,16 @@ def fetch_remote_jobs() -> list[dict]:
                 if pub_dt < cutoff:
                     continue
             title = item.get("title", "")
-            if not any(k in title.lower() for k in ["manager", "scrum", "delivery", "program", "lead"]):
+            if not any(k in title.lower() for k in ["manager", "scrum", "delivery", "program", "lead", "pmo"]):
                 continue
-            job_id = f"him_{item.get('guid', title)}"
+            url = item.get("applicationLink") or item.get("guid", "")
             jobs.append({
-                "id": job_id,
+                "id": make_job_id("him", str(item.get("guid") or url or title)),
                 "title": title,
                 "company": item.get("companyName", "Remote Company"),
                 "location": "Remote (Global)",
                 "source": "Himalayas Remote",
-                "url": item.get("applicationLink") or item.get("guid", ""),
+                "url": url,
                 "description": BeautifulSoup(item.get("description") or "", "html.parser").get_text(" ")[:1500],
             })
     except Exception as exc:
@@ -200,7 +254,7 @@ def fetch_remote_jobs() -> list[dict]:
 
 
 # ---------------------------------------------------------
-# SOURCE 4: SerpApi Google Jobs (Backup)
+# SOURCE 4: SerpApi Google Jobs (Gujarat + Remote)
 # ---------------------------------------------------------
 def fetch_serpapi_jobs() -> list[dict]:
     api_key = os.environ.get("JOB_API_KEY", "").strip()
@@ -208,11 +262,16 @@ def fetch_serpapi_jobs() -> list[dict]:
         return []
 
     jobs = []
-    for query in ["IT Project Manager", "Delivery Manager", "Scrum Master"]:
+    queries = [
+        ("IT Project Manager OR Delivery Manager", "Ahmedabad, Gujarat, India"),
+        ("Project Manager OR Scrum Master", "Vadodara, Gujarat, India"),
+        ("Delivery Manager OR Program Manager Remote", "India"),
+    ]
+    for query, location in queries:
         params = {
             "engine": "google_jobs",
             "q": query,
-            "location": "India",
+            "location": location,
             "chips": "date_posted:3days",
             "api_key": api_key,
         }
@@ -220,25 +279,65 @@ def fetch_serpapi_jobs() -> list[dict]:
             resp = requests.get("https://serpapi.com/search.json", params=params, timeout=25)
             resp.raise_for_status()
             for item in resp.json().get("jobs_results", []):
-                posted = ((item.get("detected_extensions") or {}).get("posted_at") or "").lower()
-                if posted and not any(w in posted for w in ["hour", "minute", "today", "1 day"]):
-                    continue
                 apply_opts = item.get("apply_options") or []
                 url = apply_opts[0].get("link") if apply_opts else item.get("share_link", "")
                 if not url:
                     continue
-                job_id = item.get("job_id") or f"serp_{item.get('title')}|{item.get('company_name')}"
+                raw_id = item.get("job_id") or f"{item.get('title')}|{item.get('company_name')}"
                 jobs.append({
-                    "id": job_id,
+                    "id": make_job_id("serp", str(raw_id)),
                     "title": item.get("title", ""),
                     "company": item.get("company_name", ""),
-                    "location": item.get("location", "India"),
+                    "location": item.get("location", location),
                     "source": "Google Jobs",
                     "url": url,
                     "description": (item.get("description") or "")[:1500],
                 })
         except Exception as exc:
-            print(f"SerpApi warning for '{query}': {exc}")
+            print(f"SerpApi warning for '{query}' ({location}): {exc}")
+    return jobs
+
+
+# ---------------------------------------------------------
+# SOURCE 5: Google Careers (Gujarat / Remote via SerpApi)
+# ---------------------------------------------------------
+def fetch_google_careers_jobs() -> list[dict]:
+    api_key = os.environ.get("JOB_API_KEY", "").strip()
+    if not api_key:
+        return []
+
+    jobs = []
+    queries = [
+        'site:google.com/about/careers/applications/jobs/results ("Program Manager" OR "Delivery") ("Ahmedabad" OR "Gandhinagar" OR "Vadodara" OR "Gujarat" OR "Remote")',
+        'site:google.com/about/careers/applications/jobs/results ("AI" OR "Technical Program") "Remote" India',
+    ]
+    for q in queries:
+        params = {
+            "engine": "google",
+            "q": q,
+            "tbs": "qdr:w",
+            "api_key": api_key,
+        }
+        try:
+            resp = requests.get("https://serpapi.com/search.json", params=params, timeout=25)
+            resp.raise_for_status()
+            for item in resp.json().get("organic_results", []):
+                link = item.get("link", "")
+                if "google.com/about/careers/applications/jobs/results" not in link:
+                    continue
+                title = item.get("title", "").split(" - Google Careers")[0].strip()
+                snippet = item.get("snippet", "")
+                jobs.append({
+                    "id": make_job_id("gcar", link),
+                    "title": title,
+                    "company": "Google",
+                    "location": "Remote / Check Gujarat Eligibility",
+                    "source": "Google Careers",
+                    "url": link,
+                    "description": snippet[:1500],
+                })
+        except Exception as exc:
+            print(f"Google Careers warning for '{q}': {exc}")
     return jobs
 
 
@@ -249,7 +348,7 @@ def generate_tailored_applications(jobs: list[dict]) -> list[TailoredApplication
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
     prompt = f"""
 You are an executive job search agent acting on behalf of the candidate below.
-Review these fresh jobs (posted in the last 24 hours) across LinkedIn, Indian job boards (Adzuna), and Remote portals.
+Review these pre-filtered jobs across LinkedIn, Adzuna India, Himalayas Remote, Google Jobs, and Google Careers.
 
 Candidate Profile:
 {BASE_RESUME}
@@ -257,16 +356,16 @@ Candidate Profile:
 Target Roles:
 {TARGET_ROLES}
 
-Rules:
-1. Pick ONLY relevant senior IT roles (Project/Program/Delivery Manager, Scrum Master, AI Automation Manager, Engagement Manager).
-2. Location must be Ahmedabad, Gandhinagar, Bengaluru, Hyderabad, India-wide, or Remote. Exclude US/UK-only on-site roles.
+Strict Rules:
+1. Select up to {MAX_MATCHES} strongest matching senior IT roles (aim for {MAX_MATCHES} matches if enough relevant jobs exist in the input list).
+2. LOCATION RULE (NON-NEGOTIABLE): Include ONLY roles in Ahmedabad, Gandhinagar, Vadodara, Gujarat, OR Remote (India/Global). Reject ANY in-office/hybrid role outside Gujarat (Bengaluru, Hyderabad, Pune, Mumbai, Chennai, NCR, Gurugram, Noida, etc.).
 3. For each selected job:
    - Extract any HR/recruiter email address if found in the description (otherwise "").
-   - Write a crisp, high-impact email subject line and personalized cover email tailored to that company and role.
-   - Generate a tailored version of the candidate's resume (Executive Summary + Key Achievements + Core Skills) matching the job's keywords.
+   - Write a crisp email subject line and personalized cover email tailored to that company and role.
+   - Generate a tailored resume summary (no target-role header line; only mention remote readiness if the role is remote).
 
 Candidate Jobs (JSON):
-{json.dumps(jobs[:35], ensure_ascii=False)}
+{json.dumps(jobs[:60], ensure_ascii=False)}
 """
     response = client.models.generate_content(
         model="gemini-3.5-flash-lite",
@@ -277,31 +376,33 @@ Candidate Jobs (JSON):
         },
     )
     parsed = DigestResult.model_validate_json(response.text)
-    return [m for m in parsed.matches if m.url]
+    return [m for m in parsed.matches if m.url][:MAX_MATCHES]
 
 
 def create_gmail_drafts_and_digest(matches: list[TailoredApplication], total_scanned: int) -> None:
     gmail_user = os.environ["GMAIL_USER"]
     app_password = os.environ["GMAIL_APP_PASSWORD"]
     to_email = os.environ["TO_EMAIL"]
+    drafts_created = 0
 
     if matches:
-        imap = imaplib.IMAP4_SSL("imap.gmail.com")
-        imap.login(gmail_user, app_password)
+        try:
+            imap = imaplib.IMAP4_SSL("imap.gmail.com")
+            imap.login(gmail_user, app_password)
 
-        digest_lines = [
-            f"Found {len(matches)} fresh matching roles (scanned {total_scanned} new jobs across LinkedIn, Adzuna India & Remote boards).\n",
-            "Tailored Cover Emails & Resumes have been saved directly in your Gmail DRAFTS folder!\n",
-        ]
+            digest_lines = [
+                f"Found {len(matches)} matching roles (target: {MAX_MATCHES} | scanned {total_scanned} Gujarat/Remote jobs).\n",
+                "Tailored Cover Emails & Resumes saved in Gmail Drafts.\n",
+            ]
 
-        for idx, job in enumerate(matches, 1):
-            msg = MIMEMultipart()
-            msg["From"] = gmail_user
-            if job.recruiter_email:
-                msg["To"] = job.recruiter_email
-            msg["Subject"] = f"[Job Draft] {job.email_subject}"
+            for idx, job in enumerate(matches, 1):
+                msg = MIMEMultipart()
+                msg["From"] = gmail_user
+                if job.recruiter_email:
+                    msg["To"] = job.recruiter_email
+                msg["Subject"] = f"[Job Draft] {job.email_subject}"
 
-            draft_body = f"""APPLY URL: {job.url}
+                draft_body = f"""APPLY URL: {job.url}
 SOURCE: {job.source} | COMPANY: {job.company} | LOCATION: {job.location}
 
 ==================================================
@@ -314,17 +415,33 @@ TAILORED RESUME
 ==================================================
 {job.tailored_resume_text}
 """
-            msg.attach(MIMEText(draft_body, "plain", "utf-8"))
-            imap.append('"[Gmail]/Drafts"', "", imaplib.Time2Internaldate(time.time()), msg.as_bytes())
+                msg.attach(MIMEText(draft_body, "plain", "utf-8"))
+                status, _ = imap.append(
+                    '"[Gmail]/Drafts"',
+                    "",
+                    imaplib.Time2Internaldate(time.time()),
+                    msg.as_bytes(),
+                )
+                if status == "OK":
+                    drafts_created += 1
 
-            digest_lines.append(f"{idx}. {job.title} — {job.company} ({job.location}) [{job.source}]")
-            digest_lines.append(f"   Apply: {job.url}\n")
+                digest_lines.append(f"{idx}. {job.title} — {job.company} ({job.location}) [{job.source}]")
+                digest_lines.append(f"   Apply: {job.url}\n")
 
-        imap.logout()
-        subject = f"Job Hunter Agent: {len(matches)} New Roles Drafted in Gmail"
+            imap.logout()
+            subject = f"Job Hunter Agent: {len(matches)} Gujarat/Remote Roles ({drafts_created} Drafted)"
+        except Exception as exc:
+            print(f"IMAP draft warning: {exc}")
+            digest_lines = [
+                f"Found {len(matches)} matching roles, but IMAP draft creation failed ({exc}).\n"
+            ]
+            for idx, job in enumerate(matches, 1):
+                digest_lines.append(f"{idx}. {job.title} — {job.company} ({job.location}) [{job.source}]")
+                digest_lines.append(f"   Apply: {job.url}\n")
+            subject = f"Job Hunter Agent: {len(matches)} Matches (Digest Only)"
     else:
         digest_lines = [
-            f"Agent completed scan of {total_scanned} new jobs across LinkedIn, Adzuna India & Remote boards. 0 exact senior matches in this run."
+            f"Agent completed scan of {total_scanned} Gujarat/Remote jobs. 0 exact senior matches in this run."
         ]
         subject = "Job Hunter Agent: Scan Complete (0 Matches)"
 
@@ -337,7 +454,7 @@ TAILORED RESUME
     with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
         server.login(gmail_user, app_password)
         server.send_message(summary_msg)
-    print(f"Summary email sent & {len(matches)} drafts created.")
+    print(f"Summary email sent & {drafts_created} drafts created.")
 
 
 def main() -> None:
@@ -348,6 +465,7 @@ def main() -> None:
     all_raw.extend(fetch_adzuna_jobs())
     all_raw.extend(fetch_remote_jobs())
     all_raw.extend(fetch_serpapi_jobs())
+    all_raw.extend(fetch_google_careers_jobs())
 
     unique_new = []
     seen_signatures = set()
@@ -359,12 +477,20 @@ def main() -> None:
         seen_signatures.add(sig)
         unique_new.append(job)
 
-    print(f"Total fetched: {len(all_raw)} | Unique unseen (last 24h): {len(unique_new)}")
+    filtered_new = [
+        j for j in unique_new
+        if is_allowed_location(j.get("title", ""), j.get("location", ""), j.get("description", ""))
+    ]
 
-    matches = generate_tailored_applications(unique_new) if unique_new else []
-    print(f"Matched & Tailored by Gemini: {len(matches)}")
+    print(
+        f"Total fetched: {len(all_raw)} | Unique unseen: {len(unique_new)} "
+        f"| Gujarat/Remote only: {len(filtered_new)}"
+    )
 
-    create_gmail_drafts_and_digest(matches, total_scanned=len(unique_new))
+    matches = generate_tailored_applications(filtered_new) if filtered_new else []
+    print(f"Matched & Tailored by Gemini (max {MAX_MATCHES}): {len(matches)}")
+
+    create_gmail_drafts_and_digest(matches, total_scanned=len(filtered_new))
 
     for j in unique_new:
         seen.add(j["id"])

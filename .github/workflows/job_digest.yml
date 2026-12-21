@@ -2,7 +2,8 @@ name: Job Alert Agent
 
 on:
   schedule:
-    - cron: "0 */4 * * *"
+    # Daily at 7:00 AM IST (01:30 UTC). For 4-hour scans instead, use: "0 */4 * * *"
+    - cron: "30 1 * * *"
   workflow_dispatch:
 
 permissions:
@@ -30,9 +31,13 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           JOB_API_KEY: ${{ secrets.JOB_API_KEY }}
+          ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
+          ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
           GMAIL_USER: ${{ secrets.GMAIL_USER }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           TO_EMAIL: ${{ secrets.TO_EMAIL }}
+          MAX_MATCHES: "10"
+          AUTO_SEND_EMAILS: "false"
         run: python job_agent.py
 
       - name: Commit updated seen_jobs.json
